@@ -1,0 +1,109 @@
+// background-ambient-aurora
+// Slow, calm dark-mode aurora curtains over a dimmed background source,
+// capped with a soft highlight shoulder so foreground text stays legible.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_size;
+uniform float elapsed_time;
+uniform texture2d image;
+
+uniform float base_dim <
+    string label = "Source Darken";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.95;
+    float step = 0.01;
+> = 0.72;
+
+uniform float aurora_intensity <
+    string label = "Aurora Brightness";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.80;
+    float step = 0.01;
+> = 0.32;
+
+uniform float flow_speed <
+    string label = "Flow Speed";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 2.0;
+    float step = 0.01;
+> = 0.35;
+
+uniform float ribbon_scale <
+    string label = "Ribbon Scale";
+    string widget_type = "slider";
+    float minimum = 0.5;
+    float maximum = 4.0;
+    float step = 0.05;
+> = 1.60;
+
+uniform float color_shift <
+    string label = "Palette Shift";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.35;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 src = image.Sample(textureSampler, uv);
+
+    float3 base = src.rgb * (1.0 - base_dim) + float3(0.012, 0.020, 0.035) * base_dim;
+
+    float aspect = uv_size.x / max(uv_size.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0) * ribbon_scale;
+    float t = fmod(max(elapsed_time, 0.0) * flow_speed, 62.831853);
+
+    float wave1 = sin(p.x * 2.1 + sin(p.y * 1.7 + t * 0.7) + t) * 0.5 + 0.5;
+    float wave2 = sin(p.x * 1.4 - p.y * 1.9 - t * 0.85 + 1.7) * 0.5 + 0.5;
+
+    float curtain1 = smoothstep(0.35, 0.98, wave1) * smoothstep(0.95, 0.10, abs(uv.y - 0.42));
+    float curtain2 = smoothstep(0.40, 0.98, wave2) * smoothstep(0.95, 0.12, abs(uv.y - 0.58));
+
+    float3 emerald = float3(0.06, 0.74, 0.64);
+    float3 ocean = float3(0.10, 0.50, 0.92);
+    float3 indigo = float3(0.40, 0.24, 0.86);
+
+    float3 col1 = lerp(emerald, ocean, color_shift);
+    float3 col2 = lerp(ocean, indigo, color_shift);
+
+    float3 aurora = (col1 * curtain1 + col2 * curtain2) * aurora_intensity;
+    float3 col = base + aurora;
+    col = col / (float3(1.0, 1.0, 1.0) + col * 0.45);
+
+    return float4(saturate(col), src.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}

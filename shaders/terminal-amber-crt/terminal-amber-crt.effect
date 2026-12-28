@@ -1,0 +1,115 @@
+// terminal-amber-crt
+// High-legibility warm P3-amber coding terminal look with soft phosphor glyph
+// bloom, subtle readability-safe scanlines, blendable syntax color retention,
+// and zero harsh flicker.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_pixel_interval;
+uniform float2 uv_size;
+uniform float elapsed_time;
+uniform texture2d image;
+
+uniform float phosphor_mix <
+    string label = "Amber Phosphor Mix";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.78;
+
+uniform float glyph_glow <
+    string label = "Phosphor Bloom";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.5;
+    float step = 0.01;
+> = 0.45;
+
+uniform float scanline_depth <
+    string label = "Scanline Subtlety";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.45;
+    float step = 0.01;
+> = 0.14;
+
+uniform float vignette <
+    string label = "Corner Vignette";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.60;
+    float step = 0.01;
+> = 0.20;
+
+uniform float breath_speed <
+    string label = "Warmth Drift Speed";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 2.0;
+    float step = 0.01;
+> = 0.60;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 center = image.Sample(textureSampler, uv);
+
+    float2 step_px = uv_pixel_interval * 1.5;
+    float3 n = image.Sample(textureSampler, clamp(uv + float2(0.0, -step_px.y), 0.0, 1.0)).rgb;
+    float3 s = image.Sample(textureSampler, clamp(uv + float2(0.0,  step_px.y), 0.0, 1.0)).rgb;
+    float3 e = image.Sample(textureSampler, clamp(uv + float2( step_px.x, 0.0), 0.0, 1.0)).rgb;
+    float3 w = image.Sample(textureSampler, clamp(uv + float2(-step_px.x, 0.0), 0.0, 1.0)).rgb;
+    float3 halo_avg = (n + s + e + w) * 0.25;
+
+    float luma = dot(center.rgb, float3(0.2126, 0.7152, 0.0722));
+    float halo_luma = dot(halo_avg, float3(0.2126, 0.7152, 0.0722));
+
+    float shaped = smoothstep(0.03, 0.92, luma);
+    float core = smoothstep(0.65, 1.0, luma);
+    float3 amber = lerp(float3(1.00, 0.68, 0.14) * shaped, float3(1.00, 0.92, 0.70), core * 0.45);
+    float3 col = lerp(center.rgb, amber, phosphor_mix);
+
+    float breath = 0.94 + 0.06 * sin(fmod(max(elapsed_time, 0.0) * breath_speed, 62.831853));
+    col += float3(1.00, 0.62, 0.12) * (smoothstep(0.15, 0.85, halo_luma) * glyph_glow * 0.28 * breath);
+
+    float rows = max(uv_size.y, 1.0);
+    float scan = 1.0 - scanline_depth * (0.5 - 0.5 * cos(uv.y * rows * 3.14159265));
+    col *= scan;
+
+    float aspect = uv_size.x / max(uv_size.y, 1.0);
+    float2 from_center = (uv - 0.5) * float2(aspect, 1.0) / max(aspect, 1.0);
+    float vig = 1.0 - vignette * smoothstep(0.25, 0.85, length(from_center) * 1.4);
+    col *= vig;
+
+    return float4(saturate(col), center.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}

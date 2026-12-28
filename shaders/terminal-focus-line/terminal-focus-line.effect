@@ -1,0 +1,125 @@
+// terminal-focus-line
+// Highlights and sharpens an active horizontal prompt or code reading band in
+// a terminal capture while dimming inactive scrollback rows and drawing a
+// gentle breathing left-gutter focus indicator.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_pixel_interval;
+uniform float2 uv_size;
+uniform float elapsed_time;
+uniform texture2d image;
+
+uniform float line_y <
+    string label = "Focus Line Y";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.50;
+
+uniform float band_height <
+    string label = "Focus Band Height";
+    string widget_type = "slider";
+    float minimum = 0.03;
+    float maximum = 0.50;
+    float step = 0.01;
+> = 0.14;
+
+uniform float feather <
+    string label = "Band Feather";
+    string widget_type = "slider";
+    float minimum = 0.01;
+    float maximum = 0.25;
+    float step = 0.01;
+> = 0.06;
+
+uniform float outside_dim <
+    string label = "Inactive Rows Dim";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.85;
+    float step = 0.01;
+> = 0.35;
+
+uniform float focus_sharpness <
+    string label = "Focus Row Sharpness";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.5;
+    float step = 0.01;
+> = 0.55;
+
+uniform float gutter_glow <
+    string label = "Left Gutter Indicator";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.45;
+
+uniform float pulse_speed <
+    string label = "Indicator Pulse Speed";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 3.0;
+    float step = 0.01;
+> = 1.10;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 center = image.Sample(textureSampler, uv);
+
+    float4 n = image.Sample(textureSampler, clamp(uv + float2(0.0, -uv_pixel_interval.y), 0.0, 1.0));
+    float4 s = image.Sample(textureSampler, clamp(uv + float2(0.0,  uv_pixel_interval.y), 0.0, 1.0));
+    float4 e = image.Sample(textureSampler, clamp(uv + float2( uv_pixel_interval.x, 0.0), 0.0, 1.0));
+    float4 w = image.Sample(textureSampler, clamp(uv + float2(-uv_pixel_interval.x, 0.0), 0.0, 1.0));
+    float3 avg = (n.rgb + s.rgb + e.rgb + w.rgb) * 0.25;
+
+    float half_h = band_height * 0.5;
+    float focus_mask = 1.0 - smoothstep(half_h, half_h + max(feather, 0.001), abs(uv.y - line_y));
+
+    float3 col = center.rgb + (center.rgb - avg) * (focus_sharpness * focus_mask);
+    col *= lerp(1.0 - outside_dim, 1.0, focus_mask);
+    col += float3(0.02, 0.045, 0.07) * (focus_mask * 0.35);
+
+    float aspect = uv_size.x / max(uv_size.y, 1.0);
+    float gutter_w = 0.008 / max(aspect, 0.5);
+    float gutter = (1.0 - smoothstep(gutter_w * 0.55, max(gutter_w, 0.001), uv.x)) * focus_mask;
+
+    float phase = fmod(max(elapsed_time, 0.0) * pulse_speed, 62.831853);
+    float pulse = 0.78 + 0.22 * sin(phase);
+    col += float3(0.18, 0.88, 0.96) * (gutter * gutter_glow * pulse);
+
+    return float4(saturate(col), center.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}

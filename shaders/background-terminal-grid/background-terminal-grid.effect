@@ -1,0 +1,113 @@
+// background-terminal-grid
+// Turns any background source into a calm dark-mode developer backdrop with an
+// aspect-correct drifting dot-and-blueprint grid and ambient diagonal wave,
+// keeping overlaid terminal panes and text crisp.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_size;
+uniform float elapsed_time;
+uniform texture2d image;
+
+uniform float backdrop_dim <
+    string label = "Backdrop Darken";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.95;
+    float step = 0.01;
+> = 0.68;
+
+uniform float grid_density <
+    string label = "Grid Cell Count";
+    string widget_type = "slider";
+    float minimum = 8.0;
+    float maximum = 48.0;
+    float step = 1.0;
+> = 22.0;
+
+uniform float grid_opacity <
+    string label = "Grid & Dot Opacity";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.60;
+    float step = 0.01;
+> = 0.24;
+
+uniform float drift_speed <
+    string label = "Drift Speed";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.5;
+    float step = 0.01;
+> = 0.20;
+
+uniform float wave_glow <
+    string label = "Ambient Wave Pulse";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.35;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 src = image.Sample(textureSampler, uv);
+
+    float luma = dot(src.rgb, float3(0.2126, 0.7152, 0.0722));
+    float3 base = lerp(src.rgb, float3(luma, luma, luma) * float3(0.75, 0.88, 1.0), 0.40) * (1.0 - backdrop_dim)
+        + float3(0.015, 0.024, 0.038) * backdrop_dim;
+
+    float aspect = uv_size.x / max(uv_size.y, 1.0);
+    float2 p = (uv - 0.5) * float2(aspect, 1.0);
+
+    // Wrap modulo 4.0 so both 1-cell dots and 4-cell major lines loop seamlessly.
+    float t_pos = max(elapsed_time, 0.0) * drift_speed;
+    float2 drift = float2(fmod(t_pos * 0.35, 4.0), fmod(t_pos * 0.22, 4.0));
+    float2 g = p * max(grid_density, 1.0) + drift;
+
+    float cell_d = length(frac(g + 0.5) - 0.5);
+    float dots = 1.0 - smoothstep(0.045, 0.11, cell_d);
+
+    float2 major_xy = abs(frac(g * 0.25 + 0.5) - 0.5);
+    float major_line = 1.0 - smoothstep(0.004, 0.016, min(major_xy.x, major_xy.y));
+
+    float wave_phase = fmod(max(elapsed_time, 0.0) * (0.45 + drift_speed), 62.831853);
+    float wave = 0.5 + 0.5 * sin((p.x + p.y) * 3.5 - wave_phase);
+    float energy = lerp(1.0, 0.55 + 0.85 * wave, wave_glow);
+
+    float radial = 1.0 - 0.35 * smoothstep(0.20, 0.95, length(uv - 0.5) * 1.4);
+    float pattern = (dots * 0.85 + major_line * 0.35) * grid_opacity * energy * radial;
+    float3 col = base + float3(0.16, 0.72, 0.92) * pattern;
+
+    return float4(saturate(col), src.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}

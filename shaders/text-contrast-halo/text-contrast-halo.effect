@@ -1,0 +1,111 @@
+// text-contrast-halo
+// Alpha-aware crisp dark keyline outline, soft backing contrast halo, and
+// glyph brightness lift for OBS Text sources, with an automatic edge-contrast
+// fallback when applied to opaque text banners.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_pixel_interval;
+uniform texture2d image;
+
+uniform float outline_px <
+    string label = "Outline & Halo Radius";
+    string widget_type = "slider";
+    float minimum = 0.5;
+    float maximum = 6.0;
+    float step = 0.1;
+> = 2.0;
+
+uniform float outline_strength <
+    string label = "Keyline Contrast";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.85;
+
+uniform float halo_opacity <
+    string label = "Soft Backing Halo";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.55;
+
+uniform float text_boost <
+    string label = "Glyph Brightness Lift";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.60;
+    float step = 0.01;
+> = 0.12;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 center = image.Sample(textureSampler, uv);
+
+    float2 d1 = uv_pixel_interval * outline_px;
+    float2 d2 = uv_pixel_interval * (outline_px * 1.45);
+
+    float4 n = image.Sample(textureSampler, clamp(uv + float2(0.0, -d1.y), 0.0, 1.0));
+    float4 s = image.Sample(textureSampler, clamp(uv + float2(0.0,  d1.y), 0.0, 1.0));
+    float4 e = image.Sample(textureSampler, clamp(uv + float2( d1.x, 0.0), 0.0, 1.0));
+    float4 w = image.Sample(textureSampler, clamp(uv + float2(-d1.x, 0.0), 0.0, 1.0));
+
+    float4 ne = image.Sample(textureSampler, clamp(uv + float2( d2.x, -d2.y), 0.0, 1.0));
+    float4 nw = image.Sample(textureSampler, clamp(uv + float2(-d2.x, -d2.y), 0.0, 1.0));
+    float4 se = image.Sample(textureSampler, clamp(uv + float2( d2.x,  d2.y), 0.0, 1.0));
+    float4 sw = image.Sample(textureSampler, clamp(uv + float2(-d2.x,  d2.y), 0.0, 1.0));
+
+    float near_a = max(max(n.a, s.a), max(e.a, w.a));
+    float ring_a = (n.a + s.a + e.a + w.a + ne.a + nw.a + se.a + sw.a) * 0.125;
+    float min_a = min(center.a, min(min(n.a, s.a), min(e.a, w.a)));
+
+    float3 fg_rgb = saturate(center.rgb * (1.0 + text_boost));
+
+    float stroke_a = saturate(near_a - center.a) * outline_strength;
+    float halo_a = saturate(ring_a * 1.35) * halo_opacity * (1.0 - center.a);
+    float bg_a = saturate(max(stroke_a, halo_a));
+    float out_a = saturate(center.a + bg_a * (1.0 - center.a));
+
+    float3 halo_rgb = float3(0.02, 0.03, 0.05);
+    float3 comp_rgb = (fg_rgb * center.a + halo_rgb * bg_a * (1.0 - center.a)) / max(out_a, 0.001);
+    comp_rgb *= step(0.001, out_a);
+
+    float opaque_gate = smoothstep(0.95, 0.999, min_a);
+    float3 avg_rgb = (n.rgb + s.rgb + e.rgb + w.rgb + ne.rgb + nw.rgb + se.rgb + sw.rgb) * 0.125;
+    float3 opaque_rgb = saturate(fg_rgb + (center.rgb - avg_rgb) * (outline_strength * 0.85));
+    float3 final_rgb = lerp(comp_rgb, opaque_rgb, opaque_gate);
+
+    return float4(saturate(final_rgb), out_a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}

@@ -1,0 +1,111 @@
+// background-text-matte
+// Readability matte filter for busy backgrounds: diffuses high-frequency
+// edges, compresses bright glare hotspots, and dims/calms colors so foreground
+// text and terminal overlays remain effortless to read without opaque boxes.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_pixel_interval;
+uniform float2 uv_size;
+uniform texture2d image;
+
+uniform float blur_spread <
+    string label = "Background Softness";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 8.0;
+    float step = 0.1;
+> = 3.5;
+
+uniform float matte_darkness <
+    string label = "Matte Dimming";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.90;
+    float step = 0.01;
+> = 0.52;
+
+uniform float highlight_tame <
+    string label = "Highlight Compression";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.65;
+
+uniform float desaturate <
+    string label = "Color Calm";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.35;
+
+uniform float edge_vignette <
+    string label = "Edge Vignette";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 0.80;
+    float step = 0.01;
+> = 0.28;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 center = image.Sample(textureSampler, uv);
+
+    float3 blur_sum = float3(0.0, 0.0, 0.0);
+    float weight_sum = 0.0;
+    for (int j = -1; j <= 1; j++)
+    {
+        for (int i = -1; i <= 1; i++)
+        {
+            float w = (2.0 - abs(float(i))) * (2.0 - abs(float(j)));
+            float2 tap_uv = clamp(uv + float2(float(i), float(j)) * uv_pixel_interval * blur_spread, 0.0, 1.0);
+            blur_sum += image.Sample(textureSampler, tap_uv).rgb * w;
+            weight_sum += w;
+        }
+    }
+    float3 blurred = blur_sum / max(weight_sum, 0.001);
+
+    float3 tamed = blurred / (float3(1.0, 1.0, 1.0) + blurred * (highlight_tame * 1.8));
+    float luma = dot(tamed, float3(0.2126, 0.7152, 0.0722));
+    float3 calmed = lerp(tamed, float3(luma, luma, luma), desaturate);
+    float3 col = calmed * (1.0 - matte_darkness);
+
+    float aspect = uv_size.x / max(uv_size.y, 1.0);
+    float2 from_center = (uv - 0.5) * float2(aspect, 1.0) / max(aspect, 1.0);
+    float vig = 1.0 - edge_vignette * smoothstep(0.20, 0.85, length(from_center) * 1.4);
+    col *= vig;
+
+    return float4(saturate(col), center.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}

@@ -1,0 +1,102 @@
+// terminal-crisp-text
+// Halo-clamped 5-tap unsharp glyph sharpener and background-floor contrast
+// stabilizer for streamed or downscaled terminal and IDE captures.
+// Preserves RGB syntax-highlighting hues and source alpha.
+
+uniform float4x4 ViewProj;
+uniform float2 uv_offset;
+uniform float2 uv_scale;
+uniform float2 uv_pixel_interval;
+uniform texture2d image;
+
+uniform float sharpness <
+    string label = "Glyph Sharpness";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 2.5;
+    float step = 0.01;
+> = 0.95;
+
+uniform float glyph_boost <
+    string label = "Text Contrast Boost";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.22;
+
+uniform float bg_darken <
+    string label = "Background Floor Darken";
+    string widget_type = "slider";
+    float minimum = 0.0;
+    float maximum = 1.0;
+    float step = 0.01;
+> = 0.25;
+
+uniform float halo_clamp <
+    string label = "Halo Suppression";
+    string widget_type = "slider";
+    float minimum = 0.02;
+    float maximum = 0.50;
+    float step = 0.01;
+> = 0.12;
+
+sampler_state textureSampler {
+    Filter   = Linear;
+    AddressU = Clamp;
+    AddressV = Clamp;
+};
+
+struct VertData {
+    float4 pos : POSITION;
+    float2 uv  : TEXCOORD0;
+};
+
+VertData VSDefault(VertData v_in)
+{
+    VertData vert_out;
+    vert_out.pos = mul(float4(v_in.pos.xyz, 1.0), ViewProj);
+    vert_out.uv  = v_in.uv * uv_scale + uv_offset;
+    return vert_out;
+}
+
+float4 mainImage(VertData v_in) : TARGET
+{
+    float2 uv = clamp(v_in.uv, 0.0, 1.0);
+    float4 center = image.Sample(textureSampler, uv);
+
+    float4 n = image.Sample(textureSampler, clamp(uv + float2(0.0, -uv_pixel_interval.y), 0.0, 1.0));
+    float4 s = image.Sample(textureSampler, clamp(uv + float2(0.0,  uv_pixel_interval.y), 0.0, 1.0));
+    float4 e = image.Sample(textureSampler, clamp(uv + float2( uv_pixel_interval.x, 0.0), 0.0, 1.0));
+    float4 w = image.Sample(textureSampler, clamp(uv + float2(-uv_pixel_interval.x, 0.0), 0.0, 1.0));
+
+    float3 avg = (n.rgb + s.rgb + e.rgb + w.rgb) * 0.25;
+    float3 min_nb = min(min(n.rgb, s.rgb), min(e.rgb, w.rgb));
+    float3 max_nb = max(max(n.rgb, s.rgb), max(e.rgb, w.rgb));
+
+    float3 limit = float3(halo_clamp, halo_clamp, halo_clamp);
+    float3 detail = clamp((center.rgb - avg) * sharpness, -limit, limit);
+    float3 crisp = clamp(
+        center.rgb + detail,
+        min(center.rgb, min_nb) - limit * 0.5,
+        max(center.rgb, max_nb) + limit
+    );
+
+    float luma = dot(crisp, float3(0.2126, 0.7152, 0.0722));
+    float dark_mask = 1.0 - smoothstep(0.02, 0.24, luma);
+    crisp *= (1.0 - bg_darken * 0.55 * dark_mask);
+
+    float bright_mask = smoothstep(0.20, 0.75, luma);
+    crisp += crisp * (glyph_boost * 0.45 * bright_mask);
+
+    return float4(saturate(crisp), center.a);
+}
+
+technique Draw
+{
+    pass
+    {
+        vertex_shader = VSDefault(v_in);
+        pixel_shader  = mainImage(v_in);
+    }
+}
